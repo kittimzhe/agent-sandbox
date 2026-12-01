@@ -75,7 +75,7 @@ net 允许表怎么查都不中。三层排查（禁用 net LSM 二分、绝对�
 
 ## 待写（实现后补）
 
-- OTLP 事件导出（NDJSON 已够 demo，OTLP 是运维接入）
+- ~~OTLP 事件导出~~ ✅ 已完成（2026-12-01）：`observe --otlp` 一条命令把事件流 POST 成 OTLP logs ExportRequest，零 SDK、手写请求体（依赖拥有 wire form 就拥有 collector 收到的东西）；VM 内对真实 HTTP sink 验证 2 事件 = 2 记录
 - fuzz 扩展到 match 与 event 的内核侧输入
 
 ## e2e 后记（2026-11-28）：把手动矩阵冻结成断言，第一跑就抓到三个
