@@ -12,7 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kittimzhe/agent-sandbox/internal/event"
 	"github.com/kittimzhe/agent-sandbox/internal/loader"
+	"github.com/kittimzhe/agent-sandbox/internal/otel"
 	"github.com/kittimzhe/agent-sandbox/internal/scope"
 )
 
@@ -34,7 +36,7 @@ func shimDispatch(argv []string) (bool, error) {
 // observing: the BPF programs report what happens, the decisions are
 // printed as they would be, but nothing is enforced yet.
 func observe(args []string) error {
-	var policyFile string
+	var policyFile, otlpEndpoint string
 	var command []string
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--policy" {
@@ -45,14 +47,22 @@ func observe(args []string) error {
 			i++
 			continue
 		}
+		if args[i] == "--otlp" {
+			if i+1 >= len(args) {
+				return fmt.Errorf("--otlp needs a URL")
+			}
+			otlpEndpoint = args[i+1]
+			i++
+			continue
+		}
 		if args[i] == "--" {
 			command = args[i+1:]
 			break
 		}
-		return fmt.Errorf("usage: agent-sandbox observe --policy <file> -- <command> [args...]")
+		return fmt.Errorf("usage: agent-sandbox observe --policy <file> [--otlp <url>] -- <command> [args...]")
 	}
 	if policyFile == "" || len(command) == 0 {
-		return fmt.Errorf("usage: agent-sandbox observe --policy <file> -- <command> [args...]")
+		return fmt.Errorf("usage: agent-sandbox observe --policy <file> [--otlp <url>] -- <command> [args...]")
 	}
 	p, _, err := loadPolicy(policyFile)
 	if err != nil {
@@ -100,8 +110,27 @@ func observe(args []string) error {
 		sc.Close()
 		return fmt.Errorf("read counters: %w", err)
 	}
-	if lines, rerr := stream.Read(os.Stderr, 500*time.Millisecond); rerr == nil && lines > 0 {
+	var lines int
+	var evs []*event.Event
+	var rerr error
+	if lines, evs, rerr = stream.Read(os.Stderr, 500*time.Millisecond); rerr != nil {
+		sc.Close()
+		return fmt.Errorf("read events: %w", rerr)
+	}
+	if lines > 0 {
 		fmt.Fprintf(os.Stderr, "%d exec events\n", lines)
+		if otlpEndpoint != "" {
+			batch, berr := otel.NewBatch(p.Name, evs)
+			if berr != nil {
+				sc.Close()
+				return berr
+			}
+			if eerr := batch.Export(otlpEndpoint, 5*time.Second); eerr != nil {
+				sc.Close()
+				return eerr
+			}
+			fmt.Fprintf(os.Stderr, "exported %d events to %s\n", lines, otlpEndpoint)
+		}
 	}
 	if rerr := sc.Close(); rerr != nil {
 		fmt.Fprintf(os.Stderr, "remove cgroup: %v\n", rerr)

@@ -28,6 +28,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
+	"github.com/kittimzhe/agent-sandbox/internal/event"
 	"github.com/kittimzhe/agent-sandbox/internal/match"
 	"github.com/kittimzhe/agent-sandbox/internal/policy"
 	"net/netip"
@@ -574,10 +575,10 @@ func (s *Events) Close() error {
 // kernel kept, and a quiet ring is a valid answer. It returns the
 // dropped count beside them: a stream with drops says so, never
 // silently pretends whole.
-func (s *Events) Read(w interface{ Write([]byte) (int, error) }, timeout time.Duration) (int, error) {
+func (s *Events) Read(w interface{ Write([]byte) (int, error) }, timeout time.Duration) (int, []*event.Event, error) {
 	rd, err := ringbuf.NewReader(s.Obj.Events)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer rd.Close()
 	// The reader is blocking; a timer closes it when the ring goes
@@ -585,21 +586,28 @@ func (s *Events) Read(w interface{ Write([]byte) (int, error) }, timeout time.Du
 	timer := time.AfterFunc(timeout, func() { rd.Close() })
 	defer timer.Stop()
 	wrote := 0
+	var events []*event.Event
 	for {
 		rec, err := rd.Read()
 		if err != nil {
 			// Closed by the timer or the deferred close: whatever
 			// the ring held has been read.
-			return wrote, nil
+			return wrote, events, nil
 		}
 		if len(rec.RawSample) != 8+8+4+4+16 { // cExecEvent, its fields in order
-			return wrote, fmt.Errorf("record is %d bytes, want 40", len(rec.RawSample))
+			return wrote, events, fmt.Errorf("record is %d bytes, want 40", len(rec.RawSample))
 		}
 		var ce cExecEvent
 		if err := binary.Read(bytes.NewReader(rec.RawSample), binary.LittleEndian, &ce); err != nil {
-			return wrote, err
+			return wrote, events, err
 		}
 		comm := string(bytes.TrimRight(ce.Comm[:], "\x00"))
+		one := &event.Event{
+			Seq: uint64(wrote), Kind: event.KindExec, Decision: event.DecisionAllow,
+			PID: ce.PID, CgroupID: ce.Cgroup, KTimeNS: ce.KTime,
+			Exec: &event.Exec{Binary: comm},
+		}
+		events = append(events, one)
 		b, err := json.Marshal(struct {
 			Schema   uint64 `json:"schema"`
 			Kind     string `json:"kind"`
@@ -609,10 +617,10 @@ func (s *Events) Read(w interface{ Write([]byte) (int, error) }, timeout time.Du
 			KTimeNS  uint64 `json:"ktime_ns"`
 		}{Schema: 1, Kind: "exec", Decision: "allow", PID: ce.PID, Comm: comm, KTimeNS: ce.KTime})
 		if err != nil {
-			return wrote, err
+			return wrote, events, err
 		}
 		if _, err := w.Write(append(b, '\n')); err != nil {
-			return wrote, err
+			return wrote, events, err
 		}
 		wrote++
 	}
